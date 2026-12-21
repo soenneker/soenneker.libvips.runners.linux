@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.IO.Compression;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Text.Json;
@@ -50,11 +49,8 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
         if (asset is null)
             throw new FileNotFoundException($"Could not find a stable {Repository} release asset matching '{AssetPattern}'.");
 
-        string tarFile = Path.Combine(downloadDirectory, Path.GetFileNameWithoutExtension(asset));
-        await DecompressGzip(asset, tarFile, cancellationToken);
-
         string extractionDirectory = await _directoryUtil.CreateTempDirectory(cancellationToken);
-        await _processUtil.BashRun($"tar -xf \"{tarFile}\" -C \"{extractionDirectory}\"", downloadDirectory,
+        await _processUtil.BashRun($"tar -xzf \"{asset}\" -C \"{extractionDirectory}\"", downloadDirectory,
             cancellationToken: cancellationToken);
 
         string stageDirectory = extractionDirectory;
@@ -66,11 +62,11 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
 
         string versionsJson = await _fileUtil.Read(Path.Combine(stageDirectory, "versions.json"), log: false, cancellationToken);
         using JsonDocument versions = JsonDocument.Parse(versionsJson);
-        string version = versions.RootElement.GetProperty("vips").GetString()
+        string version = versions.RootElement.GetProperty("vips"u8).GetString()
                          ?? throw new InvalidOperationException("The libvips distribution did not specify its vips version.");
 
-        await BuildTool("vips", version, stageDirectory, binDirectory, cancellationToken);
-        await BuildTool("vipsheader", version, stageDirectory, binDirectory, cancellationToken);
+        string headerPath = await BuildTool("vips", version, stageDirectory, binDirectory, null, cancellationToken);
+        await BuildTool("vipsheader", version, stageDirectory, binDirectory, headerPath, cancellationToken);
 
         await WriteLauncher(stageDirectory, "vips", cancellationToken);
         await WriteLauncher(stageDirectory, "vipsheader", cancellationToken);
@@ -83,7 +79,8 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
         return stageDirectory;
     }
 
-    private async ValueTask BuildTool(string tool, string version, string stageDirectory, string binDirectory, CancellationToken cancellationToken)
+    private async ValueTask<string> BuildTool(string tool, string version, string stageDirectory, string binDirectory, string? existingHeader,
+        CancellationToken cancellationToken)
     {
         string buildDirectory = Path.Combine(stageDirectory, "build", tool);
         await _directoryUtil.Create(buildDirectory, log: false, cancellationToken);
@@ -96,12 +93,19 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
             throw new FileNotFoundException($"Could not download {tool}.c for libvips {version}.");
 
         string internalHeaderPath = Path.Combine(buildDirectory, "internal.h");
-        string? header = await _fileDownloadUtil.Download(
-            $"https://raw.githubusercontent.com/libvips/libvips/v{version}/libvips/include/vips/internal.h",
-            filePath: internalHeaderPath, log: false, cancellationToken: cancellationToken);
+        if (existingHeader is null)
+        {
+            string? header = await _fileDownloadUtil.Download(
+                $"https://raw.githubusercontent.com/libvips/libvips/v{version}/libvips/include/vips/internal.h",
+                filePath: internalHeaderPath, log: false, cancellationToken: cancellationToken);
 
-        if (header is null || !await _fileUtil.Exists(internalHeaderPath, cancellationToken))
-            throw new FileNotFoundException($"Could not download internal.h for libvips {version}.");
+            if (header is null || !await _fileUtil.Exists(internalHeaderPath, cancellationToken))
+                throw new FileNotFoundException($"Could not download internal.h for libvips {version}.");
+        }
+        else
+        {
+            await _fileUtil.Copy(existingHeader, internalHeaderPath, log: false, cancellationToken);
+        }
 
         string sourceText = await _fileUtil.Read(sourcePath, log: false, cancellationToken);
         sourceText = sourceText.Replace("#include <vips/internal.h>", "#include \"internal.h\"", StringComparison.Ordinal);
@@ -124,23 +128,14 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
                          $"-Wl,-rpath,'$ORIGIN/../lib' -o \"{outputPath}\"";
 
         await _processUtil.BashRun(command, stageDirectory, cancellationToken: cancellationToken);
+        return internalHeaderPath;
     }
 
     private Task WriteLauncher(string stageDirectory, string executable, CancellationToken cancellationToken)
     {
         string launcher = Path.Combine(stageDirectory, $"{executable}.sh");
         return _fileUtil.Write(launcher,
-            $"#!/bin/bash\nset -euo pipefail\nDIR=$(dirname \"$(readlink -f \"$0\")\")\nexport LD_LIBRARY_PATH=\"$DIR/lib:${{LD_LIBRARY_PATH:-}}\"\nexec \"$DIR/bin/{executable}\" \"$@\"\n",
+            $"#!/bin/bash\nset -euo pipefail\nSCRIPT=$(readlink -f \"$0\")\nDIR=${{SCRIPT%/*}}\nexport LD_LIBRARY_PATH=\"$DIR/lib:${{LD_LIBRARY_PATH:-}}\"\nexec \"$DIR/bin/{executable}\" \"$@\"\n",
             log: false, cancellationToken);
     }
-
-    private async ValueTask DecompressGzip(string source, string destination, CancellationToken cancellationToken)
-    {
-        await using FileStream sourceStream = _fileUtil.OpenRead(source, log: false);
-        await using var gzipStream = new GZipStream(sourceStream, CompressionMode.Decompress);
-        await using FileStream destinationStream = _fileUtil.OpenWrite(destination, log: false);
-
-        await gzipStream.CopyToAsync(destinationStream, cancellationToken);
-    }
-
 }
