@@ -61,9 +61,7 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
         await _directoryUtil.Create(binDirectory, log: false, cancellationToken);
 
         string versionsJson = await _fileUtil.Read(Path.Combine(stageDirectory, "versions.json"), log: false, cancellationToken);
-        using JsonDocument versions = JsonDocument.Parse(versionsJson);
-        string version = versions.RootElement.GetProperty("vips"u8).GetString()
-                         ?? throw new InvalidOperationException("The libvips distribution did not specify its vips version.");
+        string version = ReadVersion(versionsJson);
 
         string headerPath = await BuildTool("vips", version, stageDirectory, binDirectory, null, cancellationToken);
         await BuildTool("vipsheader", version, stageDirectory, binDirectory, headerPath, cancellationToken);
@@ -74,9 +72,17 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
         await _processUtil.BashRun("chmod +x vips.sh vipsheader.sh bin/vips bin/vipsheader", stageDirectory, cancellationToken: cancellationToken);
         await _processUtil.BashRun("./vips.sh --version", stageDirectory, cancellationToken: cancellationToken);
 
-        _logger.LogInformation("Prepared Linux x64 libvips runtime at {StageDirectory}", stageDirectory);
+        if (_logger.IsEnabled(LogLevel.Information))
+            _logger.LogInformation("Prepared Linux x64 libvips runtime at {StageDirectory}", stageDirectory);
         Version = version;
         return stageDirectory;
+    }
+
+    private static string ReadVersion(string versionsJson)
+    {
+        using JsonDocument versions = JsonDocument.Parse(versionsJson);
+        return versions.RootElement.GetProperty("vips"u8).GetString()
+                         ?? throw new InvalidOperationException("The libvips distribution did not specify its vips version.");
     }
 
     private async ValueTask<string> BuildTool(string tool, string version, string stageDirectory, string binDirectory, string? existingHeader,
