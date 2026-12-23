@@ -7,6 +7,8 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Soenneker.Libvips.Runners.Linux.Utils.Abstract;
 using Soenneker.Managers.Runners.Abstract;
+using Soenneker.Runners.Hosting;
+
 namespace Soenneker.Libvips.Runners.Linux;
 public sealed class ConsoleHostedService : IHostedService
 {
@@ -63,9 +65,5 @@ public sealed class ConsoleHostedService : IHostedService
     /// </summary>
     /// <param name="cancellationToken">Token used to cancel the operation.</param>
     /// <returns>A task that completes after the Console Hosted Service has stopped.</returns>
-    public Task StopAsync(CancellationToken cancellationToken)
-    {
-        Environment.ExitCode = _exitCode.GetValueOrDefault(-1);
-        return Task.CompletedTask;
-    }
+    public Task StopAsync(CancellationToken cancellationToken) => RunnerHost.Stop(_exitCode);
 }
